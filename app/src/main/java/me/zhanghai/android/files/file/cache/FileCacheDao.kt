@@ -16,20 +16,19 @@ interface FileCacheDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(entities: List<FileCacheEntity>)
 
-    @Query("DELETE FROM file_cache WHERE server_id = :serverId AND parent_path = :parentPath")
-    suspend fun deleteByParentPath(serverId: Long, parentPath: String)
+    @Query("DELETE FROM file_cache WHERE parent_path = :parentPath")
+    suspend fun deleteByParentPath(parentPath: String)
 
     @Transaction
-    suspend fun replaceDirectory(serverId: Long, parentPath: String, entities: List<FileCacheEntity>) {
-        deleteByParentPath(serverId, parentPath)
+    suspend fun replaceDirectory(parentPath: String, entities: List<FileCacheEntity>) {
+        deleteByParentPath(parentPath)
         insertAll(entities)
     }
 
     @Query("SELECT * FROM file_cache WHERE path = :path")
     suspend fun getByPath(path: String): FileCacheEntity?
 
-    @Query("DELETE FROM file_cache WHERE server_id = :serverId")
-    suspend fun deleteByServerId(serverId: Long)
+    // deleteByServerId removed since we drop the database file directly.
 
     @Query("DELETE FROM file_cache WHERE path = :path")
     suspend fun deleteByPath(path: String)
@@ -38,11 +37,9 @@ interface FileCacheDao {
         SELECT fc.* FROM file_cache AS fc
         JOIN file_search AS fs ON fc.id = fs.rowid
         WHERE fs.name MATCH :query
-        AND fc.server_id = :serverId
-        AND fc.path LIKE :pathPrefix || '%'
+        AND (fc.path = :pathPrefix OR fc.path LIKE :pathPrefix || '/%')
     """)
-    suspend fun searchByName(serverId: Long, query: String, pathPrefix: String): List<FileCacheEntity>
-
-    @Query("DELETE FROM file_cache")
-    suspend fun clear()
+    suspend fun searchByName(query: String, pathPrefix: String): List<FileCacheEntity>
+    
+    // clear removed since we drop the database file directly.
 }

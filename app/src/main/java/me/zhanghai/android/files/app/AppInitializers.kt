@@ -103,9 +103,8 @@ private fun initializeStorageCacheClearing() {
             if (removedOrModifiedIds.isNotEmpty()) {
                 @Suppress("OPT_IN_USAGE")
                 GlobalScope.launch(Dispatchers.IO) {
-                    val dao = AppDatabase.getInstance().fileCacheDao()
                     for (id in removedOrModifiedIds) {
-                        dao.deleteByServerId(id)
+                        AppDatabase.deleteDatabase(id)
                     }
                 }
             }

@@ -49,6 +49,7 @@ class FileListLiveData(private val path: Path) : CloseableLiveData<Stateful<List
             val value = try {
                 path.newDirectoryStream().use { directoryStream ->
                     val fileList = mutableListOf<FileItem>()
+                    var hasError = false
                     for (path in directoryStream) {
                         try {
                             fileList.add(path.loadFileItem())
@@ -56,17 +57,19 @@ class FileListLiveData(private val path: Path) : CloseableLiveData<Stateful<List
                             // TODO: Ignoring such a file can be misleading and we need to support
                             //  files without information.
                             e.printStackTrace()
+                            hasError = true
                         } catch (e: IOException) {
                             e.printStackTrace()
+                            hasError = true
                         }
                     }
                     val successValue = Success(fileList as List<FileItem>)
-                    if (path.isRemotePath && Settings.REMOTE_FILE_INDEXING.valueCompat) {
+                    if (!hasError && path.isRemotePath && Settings.REMOTE_FILE_INDEXING.valueCompat) {
                         path.getServerId()?.let { serverId ->
                             @Suppress("OPT_IN_USAGE")
                             GlobalScope.launch(Dispatchers.IO) {
-                                AppDatabase.getInstance().fileCacheDao().replaceDirectory(
-                                    serverId, path.toString(), fileList.map { it.toEntity(serverId) }
+                                AppDatabase.getInstance(serverId).fileCacheDao().replaceDirectory(
+                                    path.toString(), fileList.map { it.toEntity(serverId) }
                                 )
                             }
                         }

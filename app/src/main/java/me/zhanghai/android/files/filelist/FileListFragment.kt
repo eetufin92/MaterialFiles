@@ -1287,8 +1287,11 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
                     openFileVerified(file)
                 } else {
                     showToast(R.string.file_no_longer_exists)
-                    withContext<Unit>(Dispatchers.IO) {
-                        AppDatabase.getInstance().fileCacheDao().deleteByPath(file.path.toString())
+                    val serverId = file.path.getServerId()
+                    if (serverId != null) {
+                        withContext<Unit>(Dispatchers.IO) {
+                            AppDatabase.getInstance(serverId).fileCacheDao().deleteByPath(file.path.toString())
+                        }
                     }
                     refresh()
                 }
@@ -1553,7 +1556,7 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
             )
             try {
                 withContext(Dispatchers.IO) {
-                    val dao = AppDatabase.getInstance().fileCacheDao()
+                    val dao = AppDatabase.getInstance(serverId).fileCacheDao()
                     val entities = mutableListOf<me.zhanghai.android.files.file.cache.FileCacheEntity>()
                     Files.walkFileTree(file.path, object : SimpleFileVisitor<Path>() {
                         override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {

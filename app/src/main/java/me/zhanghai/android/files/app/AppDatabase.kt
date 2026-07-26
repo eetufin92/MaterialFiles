@@ -21,17 +21,29 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun fileCacheDao(): FileCacheDao
 
     companion object {
-        private const val DB_NAME = "materialfiles.db"
+        private val instances = java.util.concurrent.ConcurrentHashMap<Long, AppDatabase>()
 
-        @Volatile
-        private var instance: AppDatabase? = null
-
-        fun getInstance(): AppDatabase =
-            instance ?: synchronized(this) {
-                instance ?: Room.databaseBuilder(application, AppDatabase::class.java, DB_NAME)
+        fun getInstance(serverId: Long): AppDatabase =
+            instances.getOrPut(serverId) {
+                Room.databaseBuilder(application, AppDatabase::class.java, "materialfiles_cache_$serverId.db")
                     .fallbackToDestructiveMigration(true)
                     .build()
-                    .also { instance = it }
             }
+
+        fun deleteDatabase(serverId: Long) {
+            instances.remove(serverId)?.close()
+            application.deleteDatabase("materialfiles_cache_$serverId.db")
+        }
+
+        fun clearAllDatabases() {
+            instances.values.forEach { it.close() }
+            instances.clear()
+            val dbDir = application.getDatabasePath("dummy").parentFile
+            if (dbDir != null && dbDir.exists()) {
+                dbDir.listFiles { file ->
+                    file.name.startsWith("materialfiles_cache_")
+                }?.forEach { it.delete() }
+            }
+        }
     }
 }

@@ -51,7 +51,7 @@ class SettingsPreferenceFragment : PreferenceFragmentCompat() {
             .setPositiveButton(R.string.delete) { _, _ ->
                 lifecycleScope.launch {
                     withContext(Dispatchers.IO) {
-                        AppDatabase.getInstance().fileCacheDao().clear()
+                        AppDatabase.clearAllDatabases()
                     }
                     showToast(R.string.settings_clear_search_cache_success)
                 }

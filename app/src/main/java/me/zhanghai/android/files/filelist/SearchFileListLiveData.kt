@@ -61,8 +61,8 @@ class SearchFileListLiveData(
                 val nameQuery = filters.filterIsInstance<SearchFilter.Name>()
                     .firstOrNull { it.positive }?.text ?: ""
                 val cachedEntities = withContext(Dispatchers.IO) {
-                    AppDatabase.getInstance().fileCacheDao().searchByName(
-                        serverId!!, if (nameQuery.isNotEmpty()) "$nameQuery*" else "*", path.toString()
+                    AppDatabase.getInstance(serverId!!).fileCacheDao().searchByName(
+                        if (nameQuery.isNotEmpty()) "$nameQuery*" else "*", path.toString()
                     )
                 }
                 for (entity in cachedEntities) {
@@ -106,7 +106,7 @@ class SearchFileListLiveData(
                         if (batchEntities.isNotEmpty()) {
                             @Suppress("OPT_IN_USAGE")
                             GlobalScope.launch(Dispatchers.IO) {
-                                AppDatabase.getInstance().fileCacheDao().insertAll(batchEntities)
+                                AppDatabase.getInstance(serverId!!).fileCacheDao().insertAll(batchEntities)
                             }
                         }
                         postValue(SearchLoading(fileList.toList(), R.string.search_state_searching_remote_server))
