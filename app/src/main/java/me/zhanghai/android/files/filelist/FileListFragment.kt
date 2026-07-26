@@ -1555,20 +1555,37 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
                 getString(R.string.file_list_build_index_message_format, file.name)
             )
             try {
+                val ignoredExtensions = Settings.REMOTE_FILE_INDEXING_IGNORED_EXTENSIONS.valueCompat
+                val maxSize = Settings.REMOTE_FILE_INDEXING_MAX_SIZE.valueCompat
                 withContext(Dispatchers.IO) {
                     val dao = AppDatabase.getInstance(serverId).fileCacheDao()
                     val entities = mutableListOf<me.zhanghai.android.files.file.cache.FileCacheEntity>()
+                    var totalIndexed = dao.getCount()
+                    if (totalIndexed >= maxSize) return@withContext
+                    
                     Files.walkFileTree(file.path, object : SimpleFileVisitor<Path>() {
                         override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
                             try {
                                 val item = file.loadFileItem()
+                                val ext = item.name.substringAfterLast('.', "")
+                                if (ext.isNotEmpty() && ignoredExtensions.contains(ext)) {
+                                    return FileVisitResult.CONTINUE
+                                }
                                 entities.add(item.toEntity(serverId))
+                                totalIndexed++
                                 if (entities.size >= 100) {
                                     val batch = entities.toList()
                                     launch { dao.insertAll(batch) }
                                     entities.clear()
                                 }
+                                if (totalIndexed >= maxSize) {
+                                    return FileVisitResult.TERMINATE
+                                }
                             } catch (ignored: IOException) {}
+                            return FileVisitResult.CONTINUE
+                        }
+
+                        override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
                             return FileVisitResult.CONTINUE
                         }
                     })

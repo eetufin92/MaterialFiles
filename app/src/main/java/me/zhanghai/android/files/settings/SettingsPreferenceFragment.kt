@@ -35,29 +35,6 @@ class SettingsPreferenceFragment : PreferenceFragmentCompat() {
                 activity.setApplicationLocalesPre33(locales)
             }
         }
-
-        preferenceScreen.findPreference<androidx.preference.Preference>(
-            getString(R.string.pref_key_clear_search_cache)
-        )?.setOnPreferenceClickListener {
-            onClearSearchCache()
-            true
-        }
-    }
-
-    private fun onClearSearchCache() {
-        MaterialAlertDialogBuilder(requireContext())
-            .setTitle(R.string.settings_clear_search_cache_title)
-            .setMessage(R.string.settings_clear_search_cache_message)
-            .setPositiveButton(R.string.delete) { _, _ ->
-                lifecycleScope.launch {
-                    withContext(Dispatchers.IO) {
-                        AppDatabase.clearAllDatabases()
-                    }
-                    showToast(R.string.settings_clear_search_cache_success)
-                }
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
     }
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {

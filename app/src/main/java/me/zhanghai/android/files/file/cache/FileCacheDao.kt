@@ -25,6 +25,9 @@ interface FileCacheDao {
         insertAll(entities)
     }
 
+    @Query("SELECT COUNT(*) FROM file_cache")
+    suspend fun getCount(): Int
+
     @Query("SELECT * FROM file_cache WHERE path = :path")
     suspend fun getByPath(path: String): FileCacheEntity?
 

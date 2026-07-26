@@ -7,6 +7,8 @@
   -->
 
 <resources>
+    <string name="pref_key_remote_file_indexing_max_size">key_remote_file_indexing_max_size</string>
+    <integer name="pref_default_value_remote_file_indexing_max_size">50000</integer>
 
     <string name="pref_default_value_empty" />
 
@@ -41,6 +43,8 @@
     <bool name="pref_default_value_material_design_3">false</bool>
     <string name="pref_key_night_mode">key_night_mode</string>
     <string name="pref_default_value_night_mode">0</string>
+    <string-array name="pref_default_value_empty_string_array" />
+
     <string-array name="pref_entry_values_night_mode">
         <item>0</item>
         <item>1</item>

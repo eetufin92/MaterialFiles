@@ -112,15 +112,26 @@
             android:key="@string/pref_key_read_remote_files_for_thumbnail"
             android:title="@string/settings_read_remote_files_for_thumbnail_title"
             android:defaultValue="@bool/pref_default_value_read_remote_files_for_thumbnail" />
+    </PreferenceCategory>
 
+    <PreferenceCategory android:title="@string/settings_search_and_indexing_title">
         <SwitchPreferenceCompat
             android:key="@string/pref_key_remote_file_indexing"
             android:title="@string/settings_remote_file_indexing_title"
             android:summary="@string/settings_remote_file_indexing_summary"
             android:defaultValue="@bool/pref_default_value_remote_file_indexing" />
 
-        <Preference
-            android:key="@string/pref_key_clear_search_cache"
-            android:title="@string/settings_clear_search_cache_title" />
+        <me.zhanghai.android.files.settings.IgnoredExtensionsPreference
+            android:title="@string/settings_remote_file_indexing_ignored_extensions_title"
+            android:summary="@string/settings_remote_file_indexing_ignored_extensions_empty" />
+
+        <me.zhanghai.android.files.settings.NonNegativeIntegerPreference
+            android:key="@string/pref_key_remote_file_indexing_max_size"
+            android:title="@string/settings_remote_file_indexing_max_size_title"
+            android:summary="@string/settings_remote_file_indexing_max_size_summary"
+            android:defaultValue="@integer/pref_default_value_remote_file_indexing_max_size" />
+
+        <me.zhanghai.android.files.settings.SearchCacheDatabasesPreference
+            android:title="@string/settings_manage_search_caches_title" />
     </PreferenceCategory>
 </PreferenceScreen>

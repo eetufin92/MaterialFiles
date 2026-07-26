@@ -803,9 +803,24 @@
     <string name="settings_show_pdf_thumbnail_pre_28_title">Show thumbnail for PDF documents</string>
     <string name="settings_show_pdf_thumbnail_pre_28_summary">Might make the app unstable on older versions of Android</string>
     <string name="settings_read_remote_files_for_thumbnail_title">Read remote files for thumbnail</string>
+    <string name="settings_search_and_indexing_title">Search and indexing</string>
     <string name="settings_remote_file_indexing_title">Remote file indexing</string>
-    <string name="settings_remote_file_indexing_summary">Cache file list and thumbnails for remote storage</string>
-    <string name="settings_clear_search_cache_title">Clear search cache</string>
+    <string name="settings_remote_file_indexing_summary">Build an index to speed up remote file searches</string>
+    <string name="pref_key_remote_file_indexing_ignored_extensions">key_remote_file_indexing_ignored_extensions</string>
+    <string name="settings_remote_file_indexing_ignored_extensions_title">Ignored extensions</string>
+    <string name="settings_remote_file_indexing_ignored_extensions_summary">Do not index files with these extensions</string>
+    <string name="settings_remote_file_indexing_ignored_extensions_empty">No ignored extensions</string>
+    <string name="settings_remote_file_indexing_max_size_title">Max index size</string>
+    <string name="settings_remote_file_indexing_max_size_summary">Limit the number of files indexed per server</string>
+    <string name="settings_add_extension">Add extension</string>
+    <string name="settings_add_extension_title">Add ignored extension</string>
+    <string name="settings_remove_extension_title">Remove ignored extension?</string>
+    <string name="settings_remove_extension_message">Are you sure you want to stop ignoring the extension \"%s\"?</string>
+    <string name="settings_manage_search_caches_title">Manage search caches</string>
+    <string name="settings_manage_search_caches_empty">No search caches found</string>
+    <string name="settings_clear_index">Clear index</string>
+    <string name="settings_clear_index_title">Clear search cache?</string>
+    <string name="settings_clear_index_message">Are you sure you want to clear the search cache for %s?</string>
     <string name="settings_clear_search_cache_message">Are you sure you want to clear the search cache?</string>
     <string name="settings_clear_search_cache_success">Search cache cleared</string>
 

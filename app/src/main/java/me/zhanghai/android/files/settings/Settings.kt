@@ -189,6 +189,18 @@ object Settings {
             R.string.pref_key_remote_file_indexing, R.bool.pref_default_value_remote_file_indexing
         )
 
+    val REMOTE_FILE_INDEXING_IGNORED_EXTENSIONS: SettingLiveData<Set<String>> =
+        StringSetSettingLiveData(
+            R.string.pref_key_remote_file_indexing_ignored_extensions,
+            R.array.pref_default_value_empty_string_array
+        )
+
+    val REMOTE_FILE_INDEXING_MAX_SIZE: SettingLiveData<Int> =
+        IntegerSettingLiveData(
+            R.string.pref_key_remote_file_indexing_max_size,
+            R.integer.pref_default_value_remote_file_indexing_max_size
+        )
+
     val FILE_ASSOCIATIONS: SettingLiveData<List<FileAssociation>> =
         ParcelValueSettingLiveData(R.string.pref_key_file_associations, emptyList())
 }

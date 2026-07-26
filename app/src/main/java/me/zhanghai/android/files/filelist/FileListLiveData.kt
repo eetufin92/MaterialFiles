@@ -65,11 +65,15 @@ class FileListLiveData(private val path: Path) : CloseableLiveData<Stateful<List
                     }
                     val successValue = Success(fileList as List<FileItem>)
                     if (!hasError && path.isRemotePath && Settings.REMOTE_FILE_INDEXING.valueCompat) {
+                        val ignoredExtensions = Settings.REMOTE_FILE_INDEXING_IGNORED_EXTENSIONS.valueCompat
                         path.getServerId()?.let { serverId ->
                             @Suppress("OPT_IN_USAGE")
                             GlobalScope.launch(Dispatchers.IO) {
                                 AppDatabase.getInstance(serverId).fileCacheDao().replaceDirectory(
-                                    path.toString(), fileList.map { it.toEntity(serverId) }
+                                    path.toString(), fileList.filter {
+                                        val ext = it.name.substringAfterLast('.', "")
+                                        !ignoredExtensions.contains(ext)
+                                    }.map { it.toEntity(serverId) }
                                 )
                             }
                         }
