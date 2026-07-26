@@ -62,7 +62,7 @@ class SearchFileListLiveData(
                     .firstOrNull { it.positive }?.text ?: ""
                 val cachedEntities = withContext(Dispatchers.IO) {
                     AppDatabase.getInstance(serverId!!).fileCacheDao().searchByName(
-                        if (nameQuery.isNotEmpty()) "$nameQuery*" else "*", path.toString()
+                        nameQuery, path.toString()
                     )
                 }
                 for (entity in cachedEntities) {

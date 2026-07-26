@@ -21,7 +21,7 @@ class SearchCacheDatabasePreference(
 
     init {
         title = serverName
-        summary = "$rowCount indexed files"
+        summary = "$rowCount distinct items"
         widgetLayoutResource = R.layout.preference_widget_clear_index
         isSelectable = false
     }

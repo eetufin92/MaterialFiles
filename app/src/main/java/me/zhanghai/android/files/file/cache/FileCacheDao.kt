@@ -37,10 +37,9 @@ interface FileCacheDao {
     suspend fun deleteByPath(path: String)
 
     @Query("""
-        SELECT fc.* FROM file_cache AS fc
-        JOIN file_search AS fs ON fc.id = fs.rowid
-        WHERE fs.name MATCH :query
-        AND (fc.path = :pathPrefix OR fc.path LIKE :pathPrefix || '/%')
+        SELECT * FROM file_cache
+        WHERE name LIKE '%' || :query || '%'
+        AND (path = :pathPrefix OR path LIKE :pathPrefix || '/%')
     """)
     suspend fun searchByName(query: String, pathPrefix: String): List<FileCacheEntity>
     
