@@ -1,3 +1,5 @@
+import org.gradle.internal.extensibility.DefaultExtraPropertiesExtension
+
 /*
  * Copyright (c) 2018 Hai Zhang <dreaming.in.code.zh@gmail.com>
  * Copyright (c) 2026 eetufin92 <eetufin92@gmail.com>
@@ -8,14 +10,14 @@
 
 buildscript {
     ext {
-        kotlin_version = '2.3.20'
+        kotlin_version = '2.4.20'
     }
     repositories {
         google()
         mavenCentral()
     }
     dependencies {
-        classpath 'com.android.tools.build:gradle:9.2.1'
+        classpath 'com.android.tools.build:gradle:9.4.1'
         classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
         classpath "com.google.devtools.ksp:com.google.devtools.ksp.gradle.plugin:2.3.10"
 
