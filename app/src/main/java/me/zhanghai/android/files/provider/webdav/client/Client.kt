@@ -24,18 +24,27 @@ import at.bitfire.dav4jvm.property.webdav.CreationDate
 import at.bitfire.dav4jvm.property.webdav.GetContentLength
 import at.bitfire.dav4jvm.property.webdav.GetLastModified
 import at.bitfire.dav4jvm.property.webdav.ResourceType
+import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.time.Instant
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.TimeUnit
 import java8.nio.channels.SeekableByteChannel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.launch
 import me.zhanghai.android.files.app.okHttpClient
 import me.zhanghai.android.files.provider.common.LocalWatchService
 import me.zhanghai.android.files.provider.common.NotifyEntryModifiedOutputStream
 import me.zhanghai.android.files.provider.common.NotifyEntryModifiedSeekableByteChannel
+import okhttp3.ConnectionPool
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -44,6 +53,11 @@ import okhttp3.Route
 
 // See also https://github.com/miquels/webdavfs/blob/master/fuse.go
 object Client {
+    private const val CONNECT_TIMEOUT_SECONDS = 10L
+    private const val TIMEOUT_SECONDS = 20L
+    private const val MAX_RETRIES = 2
+    private const val RETRY_DELAY_MILLIS = 250L
+
     private val FILE_PROPERTIES = arrayOf(
         ResourceType.NAME,
         CreationDate.NAME,
@@ -58,6 +72,16 @@ object Client {
 
     private val collectionMemberCache = Collections.synchronizedMap(WeakHashMap<Path, Response>())
 
+    fun resetConnection(authority: Authority) {
+        val client = synchronized(clients) {
+            clients.remove(authority)
+        } ?: return
+        @Suppress("OPT_IN_USAGE")
+        GlobalScope.launch(Dispatchers.IO) {
+            client.connectionPool.evictAll()
+        }
+    }
+
     @Throws(IOException::class)
     private fun getClient(authority: Authority): OkHttpClient {
         synchronized(clients) {
@@ -66,6 +90,10 @@ object Client {
                 val authenticatorInterceptor =
                     OkHttpAuthenticatorInterceptor(authenticator, authority)
                 client = okHttpClient.newBuilder()
+                    .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .readTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .writeTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .connectionPool(ConnectionPool())
                     // Turn off follow redirects for PROPFIND.
                     .followRedirects(false)
                     .cookieJar(MemoryCookieJar())
@@ -77,6 +105,66 @@ object Client {
             return client
         }
     }
+
+    private inline fun <T> runWithRetry(authority: Authority, block: () -> T): T {
+        var lastException: DavException? = null
+        for (attempt in 0..MAX_RETRIES) {
+            try {
+                return block()
+            } catch (e: DavException) {
+                lastException = e
+                if (attempt >= MAX_RETRIES || Thread.currentThread().isInterrupted ||
+                    !e.isRecoverableDavError
+                ) {
+                    throw e
+                }
+                val client = synchronized(clients) { clients[authority] }
+                client?.connectionPool?.evictAll()
+                if (attempt > 0) {
+                    try {
+                        Thread.sleep(RETRY_DELAY_MILLIS)
+                    } catch (ie: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw e
+                    }
+                }
+            }
+        }
+        throw lastException!!
+    }
+
+    private val DavException.isRecoverableDavError: Boolean
+        get() {
+            var current: Throwable? = this
+            var hasRecoverableSignal = false
+            while (current != null) {
+                if (current is SocketTimeoutException) {
+                    hasRecoverableSignal = true
+                } else if (current is InterruptedException || current is InterruptedIOException) {
+                    return false
+                }
+                if (current is EOFException || current is SocketException) {
+                    hasRecoverableSignal = true
+                } else if (current is IOException) {
+                    val message = current.message
+                    if (message != null && (
+                        message.contains("Broken pipe", ignoreCase = true) ||
+                        message.contains("Connection reset", ignoreCase = true) ||
+                        message.contains("Connection abort", ignoreCase = true) ||
+                        message.contains("Socket closed", ignoreCase = true) ||
+                        message.contains("Stream closed", ignoreCase = true) ||
+                        message.contains("Read timed out", ignoreCase = true) ||
+                        message.contains("Write timed out", ignoreCase = true) ||
+                        message.contains("Connection timed out", ignoreCase = true) ||
+                        message.contains("unexpected end of stream", ignoreCase = true)
+                    )) {
+                        hasRecoverableSignal = true
+                    }
+                }
+                current = current.cause
+            }
+            return hasRecoverableSignal
+        }
 
     @Throws(DavException::class)
     fun makeCollection(path: Path) {
@@ -126,15 +214,16 @@ object Client {
     }
 
     @Throws(DavException::class)
-    fun get(path: Path): InputStream =
+    fun get(path: Path): InputStream = runWithRetry(path.authority) {
         try {
             DavResource(getClient(path.authority), path.url).getCompat("*/*", null)
         } catch (e: IOException) {
             throw e.toDavException()
         }
+    }
 
     @Throws(DavException::class)
-    fun findCollectionMembers(path: Path): List<Path> =
+    fun findCollectionMembers(path: Path): List<Path> = runWithRetry(path.authority) {
         buildList {
             try {
                 DavCollection(getClient(path.authority), path.url)
@@ -153,6 +242,7 @@ object Client {
                 throw e.toDavException()
             }
         }
+    }
 
     @Throws(DavException::class)
     fun findPropertiesOrNull(path: Path, noFollowLinks: Boolean): Response? =
@@ -166,18 +256,19 @@ object Client {
 
     // TODO: Support noFollowLinks.
     @Throws(DavException::class)
-    fun findProperties(path: Path, noFollowLinks: Boolean): Response {
-        synchronized(collectionMemberCache) {
-            collectionMemberCache.remove(path)?.let { return it }
+    fun findProperties(path: Path, noFollowLinks: Boolean): Response =
+        runWithRetry(path.authority) {
+            synchronized(collectionMemberCache) {
+                collectionMemberCache.remove(path)?.let { return@runWithRetry it }
+            }
+            try {
+                findProperties(
+                    DavResource(getClient(path.authority), path.url), *FILE_PROPERTIES
+                )
+            } catch (e: IOException) {
+                throw e.toDavException()
+            }
         }
-        try {
-            return findProperties(
-                DavResource(getClient(path.authority), path.url), *FILE_PROPERTIES
-            )
-        } catch (e: IOException) {
-            throw e.toDavException()
-        }
-    }
 
     @Throws(DavException::class, IOException::class)
     internal fun findProperties(resource: DavResource, vararg properties: Property.Name): Response {

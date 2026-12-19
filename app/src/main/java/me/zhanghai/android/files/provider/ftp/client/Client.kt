@@ -6,9 +6,17 @@
 package me.zhanghai.android.files.provider.ftp.client
 
 import java8.nio.file.Path as Java8Path
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.launch
+import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.io.OutputStream
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.chrono.IsoChronology
@@ -30,6 +38,11 @@ import org.apache.commons.net.ftp.FTPReply
 import org.apache.commons.net.ftp.FTPSClient
 
 object Client {
+    private const val CONNECT_TIMEOUT_MILLIS = 10_000
+    private const val TIMEOUT_MILLIS = 20_000
+    private const val MAX_RETRIES = 2
+    private const val RETRY_DELAY_MILLIS = 250L
+
     private val TIMESTAMP_FORMATTER =
         DateTimeFormatter.ofPattern("yyyyMMddHHmmss", Locale.ROOT)
             .withChronology(IsoChronology.INSTANCE)
@@ -42,12 +55,24 @@ object Client {
 
     private val directoryFilesCache = Collections.synchronizedMap(WeakHashMap<Path, FTPFile>())
 
+    fun resetConnection(authority: Authority) {
+        val pooledClients = synchronized(clientPool) {
+            clientPool.remove(authority)
+        } ?: return
+        @Suppress("OPT_IN_USAGE")
+        GlobalScope.launch(Dispatchers.IO) {
+            for (client in pooledClients) {
+                disconnectClientSafe(client)
+            }
+        }
+    }
+
     @Throws(IOException::class)
     private fun acquireClient(authority: Authority): FTPClient {
         while (true) {
             val client = acquireClientUnchecked(authority) ?: break
             if (!client.isConnected) {
-                client.disconnect()
+                disconnectClientSafe(client)
                 continue
             }
             val isAlive = try {
@@ -57,7 +82,7 @@ object Client {
                 false
             }
             if (!isAlive) {
-                closeClient(client)
+                disconnectClientSafe(client)
                 continue
             }
             return client
@@ -81,11 +106,18 @@ object Client {
             ?: throw IOException("No password found for $authority")
         return authority.protocol.createClient().apply {
             configure(FTPClientConfig(""))
+            connectTimeout = CONNECT_TIMEOUT_MILLIS
+            defaultTimeout = TIMEOUT_MILLIS
+            setDataTimeout(Duration.ofMillis(TIMEOUT_MILLIS.toLong()))
+            setControlKeepAliveTimeout(Duration.ofSeconds(30))
+            setControlKeepAliveReplyTimeout(Duration.ofSeconds(5))
             // This has to be set before connect().
             controlEncoding = authority.encoding
             listHiddenFiles = true
             connect(authority.host, authority.port)
             try {
+                soTimeout = TIMEOUT_MILLIS
+                keepAlive = true
                 if (!FTPReply.isPositiveCompletion(replyCode)) {
                     throwNegativeReplyCodeException()
                 }
@@ -93,7 +125,7 @@ object Client {
                     throwNegativeReplyCodeException()
                 }
             } catch (t: Throwable) {
-                disconnect()
+                disconnectClientSafe(this)
                 throw t
             }
             // This has to be called after connect() despite being entirely local.
@@ -118,7 +150,7 @@ object Client {
 
     private fun releaseClient(authority: Authority, client: FTPClient) {
         if (!client.isConnected) {
-            client.disconnect()
+            disconnectClientSafe(client)
             return
         }
         // FIXME: Disconnect clients based on time.
@@ -131,23 +163,96 @@ object Client {
         }
     }
 
+    private fun disconnectClientSafe(client: FTPClient) {
+        try {
+            client.disconnect()
+        } catch (_: IOException) {
+        }
+    }
+
+    private fun closeClientAsync(client: FTPClient) {
+        @Suppress("OPT_IN_USAGE")
+        GlobalScope.launch(Dispatchers.IO) {
+            disconnectClientSafe(client)
+        }
+    }
+
     private fun closeClient(client: FTPClient) {
         try {
             client.logout()
         } catch (e: IOException) {
             e.printStackTrace()
         }
-        client.disconnect()
+        disconnectClientSafe(client)
     }
 
     private inline fun <R> useClient(authority: Authority, block: (FTPClient) -> R): R {
-        val client = acquireClient(authority)
-        try {
-            return block(client)
-        } finally {
-            releaseClient(authority, client)
+        var lastException: IOException? = null
+        for (attempt in 0..MAX_RETRIES) {
+            val client = acquireClient(authority)
+            var succeeded = false
+            try {
+                return block(client).also { succeeded = true }
+            } catch (e: IOException) {
+                lastException = e
+                if (attempt >= MAX_RETRIES || Thread.currentThread().isInterrupted ||
+                    !e.isRecoverableFtpError
+                ) {
+                    throw e
+                }
+                if (attempt > 0) {
+                    try {
+                        Thread.sleep(RETRY_DELAY_MILLIS)
+                    } catch (ie: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw e
+                    }
+                }
+            } finally {
+                if (succeeded) {
+                    releaseClient(authority, client)
+                } else {
+                    closeClientAsync(client)
+                }
+            }
         }
+        throw lastException!!
     }
+
+    private val IOException.isRecoverableFtpError: Boolean
+        get() {
+            var current: Throwable? = this
+            var hasRecoverableSignal = false
+            while (current != null) {
+                if (current is NegativeReplyCodeException) {
+                    return false
+                }
+                if (current is SocketTimeoutException) {
+                    hasRecoverableSignal = true
+                } else if (current is InterruptedException || current is InterruptedIOException) {
+                    return false
+                }
+                if (current is EOFException || current is SocketException) {
+                    hasRecoverableSignal = true
+                } else if (current is IOException) {
+                    val message = current.message
+                    if (message != null && (
+                        message.contains("Broken pipe", ignoreCase = true) ||
+                        message.contains("Connection reset", ignoreCase = true) ||
+                        message.contains("Connection abort", ignoreCase = true) ||
+                        message.contains("Socket closed", ignoreCase = true) ||
+                        message.contains("Stream closed", ignoreCase = true) ||
+                        message.contains("Read timed out", ignoreCase = true) ||
+                        message.contains("Connection timed out", ignoreCase = true) ||
+                        message.contains("Connection closed without indication", ignoreCase = true)
+                    )) {
+                        hasRecoverableSignal = true
+                    }
+                }
+                current = current.cause
+            }
+            return hasRecoverableSignal
+        }
 
     @Throws(IOException::class)
     fun createDirectory(path: Path) {

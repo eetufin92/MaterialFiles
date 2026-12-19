@@ -15,6 +15,21 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent">
 
+        <androidx.swiperefreshlayout.widget.ThemedSwipeRefreshLayout
+            android:id="@+id/swipeRefreshLayout"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent">
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/recyclerView"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:paddingBottom="@dimen/list_bottom_padding_with_fab"
+                android:clipToPadding="false"
+                android:fitsSystemWindows="true"
+                tools:listitem="@layout/file_item_list" />
+        </androidx.swiperefreshlayout.widget.ThemedSwipeRefreshLayout>
+
         <LinearLayout
             android:id="@+id/progressLayout"
             android:layout_width="wrap_content"
@@ -80,20 +95,5 @@
             android:textAppearance="?textAppearanceListItem"
             android:visibility="gone"
             app:drawableTopCompat="@drawable/file_icon_240dp" />
-
-        <androidx.swiperefreshlayout.widget.ThemedSwipeRefreshLayout
-            android:id="@+id/swipeRefreshLayout"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent">
-
-            <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/recyclerView"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:paddingBottom="@dimen/list_bottom_padding_with_fab"
-                android:clipToPadding="false"
-                android:fitsSystemWindows="true"
-                tools:listitem="@layout/file_item_list" />
-        </androidx.swiperefreshlayout.widget.ThemedSwipeRefreshLayout>
     </me.zhanghai.android.files.ui.CoordinatorScrollingFrameLayout>
 </merge>

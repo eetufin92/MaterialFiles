@@ -12,7 +12,15 @@ import me.zhanghai.android.files.provider.archive.archiveFile
 import me.zhanghai.android.files.provider.archive.isArchivePath
 import me.zhanghai.android.files.provider.document.isDocumentPath
 import me.zhanghai.android.files.provider.document.resolver.DocumentResolver
+import me.zhanghai.android.files.provider.ftp.FtpPath
+import me.zhanghai.android.files.provider.ftp.client.Client as FtpClient
 import me.zhanghai.android.files.provider.linux.isLinuxPath
+import me.zhanghai.android.files.provider.sftp.SftpPath
+import me.zhanghai.android.files.provider.sftp.client.Client as SftpClient
+import me.zhanghai.android.files.provider.smb.SmbPath
+import me.zhanghai.android.files.provider.smb.client.Client as SmbClient
+import me.zhanghai.android.files.provider.webdav.WebDavPath
+import me.zhanghai.android.files.provider.webdav.client.Client as WebDavClient
 
 val Path.name: String
     get() = fileName?.toString() ?: if (isArchivePath) archiveFile.fileName.toString() else "/"
@@ -27,3 +35,15 @@ val Path.isLocalPath: Boolean
 
 val Path.isRemotePath: Boolean
     get() = !isLocalPath
+
+val Path.isNetworkPath: Boolean
+    get() = this is SmbPath || this is SftpPath || this is FtpPath || this is WebDavPath
+
+fun Path.resetRemoteConnection() {
+    when (this) {
+        is SmbPath -> SmbClient.resetConnection(authority)
+        is SftpPath -> SftpClient.resetConnection(authority)
+        is FtpPath -> FtpClient.resetConnection(authority)
+        is WebDavPath -> WebDavClient.resetConnection(authority)
+    }
+}

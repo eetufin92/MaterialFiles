@@ -120,10 +120,6 @@ import me.zhanghai.android.files.util.ParcelableArgs
 import me.zhanghai.android.files.util.Stateful
 import me.zhanghai.android.files.util.Success
 import me.zhanghai.android.files.util.addOnBackPressedCallback
-import me.zhanghai.android.files.provider.smb.SmbPath
-import me.zhanghai.android.files.provider.smb.isSmbPath
-import me.zhanghai.android.files.provider.smb.client.Client
-import me.zhanghai.android.files.provider.smb.client.Authority
 import me.zhanghai.android.files.util.args
 import me.zhanghai.android.files.util.asFileName
 import me.zhanghai.android.files.util.asFileNameOrNull
@@ -191,6 +187,8 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
     private val viewModel by viewModels { { FileListViewModel() } }
 
     private var buildIndexJob: Job? = null
+
+    private var wasStopped = false
 
     private lateinit var binding: Binding
 
@@ -264,7 +262,12 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
                 true, binding.swipeRefreshLayout.progressViewEndOffset
             )
         }
-        binding.swipeRefreshLayout.setOnRefreshListener { this.refresh() }
+        binding.swipeRefreshLayout.setOnRefreshListener {
+            if (viewModel.fileListStateful is Failure) {
+                viewModel.currentPath.resetRemoteConnection()
+            }
+            this.refresh()
+        }
         layoutManager = GridLayoutManager(activity, 1)
         binding.recyclerView.layoutManager = layoutManager
         adapter = FileListAdapter(this)
@@ -286,13 +289,11 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
         }
 
         binding.resetConnectionButton.setOnClickListener {
-            val path = viewModel.currentPath
-            if (path is SmbPath) {
-                Client.resetConnection(path.authority)
-                refresh()
-            }
+            viewModel.currentPath.resetRemoteConnection()
+            refresh()
         }
         binding.retryConnectionButton.setOnClickListener {
+            viewModel.currentPath.resetRemoteConnection()
             refresh()
         }
         val viewLifecycleOwner = viewLifecycleOwner
@@ -405,6 +406,22 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+
+        if (wasStopped) {
+            wasStopped = false
+            val path = viewModel.currentPath
+            val failure = viewModel.fileListStateful as? Failure
+            if (path.isNetworkPath && failure != null &&
+                failure.throwable.isRecoverableConnectionFailure()
+            ) {
+                path.resetRemoteConnection()
+                refresh()
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
 
@@ -414,6 +431,41 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
         if (!viewModel.isStorageAccessRequested) {
             ensureNotificationPermission()
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+
+        wasStopped = true
+    }
+
+    private fun Throwable.isRecoverableConnectionFailure(): Boolean {
+        var current: Throwable? = this
+        var hasIOException = false
+        while (current != null) {
+            if (current is java8.nio.file.AccessDeniedException ||
+                current is java8.nio.file.NoSuchFileException ||
+                current is java8.nio.file.NotDirectoryException
+            ) {
+                return false
+            }
+            if (current is java.net.SocketTimeoutException ||
+                current is java.util.concurrent.TimeoutException ||
+                current is java.net.SocketException ||
+                current is java.io.EOFException ||
+                current is java.net.UnknownHostException
+            ) {
+                return true
+            }
+            if (current is java.io.InterruptedIOException) {
+                return false
+            }
+            if (current is IOException) {
+                hasIOException = true
+            }
+            current = current.cause
+        }
+        return hasIOException
     }
 
     override fun onCreateOptionsMenu(menu: Menu, inflater: MenuInflater) {
@@ -652,7 +704,7 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
     private fun onFileListChanged(stateful: Stateful<List<FileItem>>) {
         val files = stateful.value
         val isSearching = viewModel.searchState.isSearching
-        val isSmbPath = viewModel.currentPath.isSmbPath
+        val isNetworkPath = viewModel.currentPath.isNetworkPath
         when {
             stateful is Failure -> binding.toolbar.setSubtitle(R.string.error)
             stateful is Loading && !isSearching -> binding.toolbar.setSubtitle(R.string.loading)
@@ -668,7 +720,7 @@ class FileListFragment : Fragment(), BreadcrumbLayout.Listener, FileListAdapter.
         binding.swipeRefreshLayout.isRefreshing = (stateful is Loading || stateful is SearchLoading) && hasFiles && !isSearching
         val isLoading = stateful is Loading && !(hasFiles || isSearching)
         binding.progressLayout.fadeToVisibilityUnsafe(isLoading)
-        binding.resetConnectionButton.isVisible = isLoading && isSmbPath
+        binding.resetConnectionButton.isVisible = isLoading && isNetworkPath
         binding.errorLayout.fadeToVisibilityUnsafe(stateful is Failure && !hasFiles)
         val throwable = (stateful as? Failure)?.throwable
         if (throwable != null) {

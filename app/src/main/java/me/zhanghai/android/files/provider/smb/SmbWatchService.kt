@@ -68,7 +68,7 @@ internal class SmbWatchService : AbstractWatchService<SmbWatchKey>() {
         val notifier = synchronized(notifiers) { notifiers.remove(key.watchable())!! }
         notifier.interrupt()
         try {
-            notifier.join()
+            notifier.join(NOTIFIER_JOIN_TIMEOUT_MILLIS)
         } catch (e: InterruptedException) {
             e.printStackTrace()
         }
@@ -84,7 +84,7 @@ internal class SmbWatchService : AbstractWatchService<SmbWatchKey>() {
         for (notifier in notifiers) {
             notifier.interrupt()
             try {
-                notifier.join()
+                notifier.join(NOTIFIER_JOIN_TIMEOUT_MILLIS)
             } catch (e: InterruptedException) {
                 val newException = InterruptedIOException().apply { initCause(e) }
                 if (exception == null) {
@@ -193,5 +193,9 @@ internal class SmbWatchService : AbstractWatchService<SmbWatchKey>() {
 
             private val id = AtomicInteger()
         }
+    }
+
+    companion object {
+        private const val NOTIFIER_JOIN_TIMEOUT_MILLIS = 2000L
     }
 }

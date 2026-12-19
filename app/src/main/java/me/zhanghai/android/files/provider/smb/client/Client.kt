@@ -20,6 +20,8 @@ import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.mssmb2.SMBApiException
 import com.hierynomus.mssmb2.messages.SMB2ChangeNotifyResponse
 import com.hierynomus.protocol.commons.EnumWithValue
+import com.hierynomus.protocol.commons.socket.ProxySocketFactory
+import com.hierynomus.protocol.transport.TransportException
 import com.hierynomus.smbj.ProgressListener
 import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
@@ -34,7 +36,11 @@ import com.hierynomus.smbj.share.Share
 import com.rapid7.client.dcerpc.mssrvs.ServerService
 import com.rapid7.client.dcerpc.transport.SMBTransportFactories
 import java8.nio.channels.SeekableByteChannel
+import java8.nio.file.DirectoryIteratorException
 import jcifs.context.SingletonContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.launch
 import me.zhanghai.android.files.provider.common.CloseableIterator
 import me.zhanghai.android.files.provider.common.copyTo
 import me.zhanghai.android.files.provider.common.newInputStream
@@ -43,29 +49,68 @@ import me.zhanghai.android.files.util.closeSafe
 import me.zhanghai.android.files.util.enumSetOf
 import me.zhanghai.android.files.util.hasBits
 import java.io.Closeable
+import java.io.EOFException
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.Socket
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicLong
 
 object Client {
+    private const val CONNECT_TIMEOUT_MILLIS = 10_000
+    private const val TIMEOUT_SECONDS = 20L
+    private const val MAX_RETRIES = 2
+    private const val RETRY_DELAY_MILLIS = 250L
+
     @Volatile
     lateinit var authenticator: Authenticator
 
-    private val client = SMBClient()
+    private val client = SMBClient(
+        SmbConfig.builder()
+            .withSocketFactory(KeepAliveSocketFactory(CONNECT_TIMEOUT_MILLIS))
+            .withTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .build()
+    )
 
-    private val sessions = mutableMapOf<Authority, Session>()
+    private val sessions = ConcurrentHashMap<Authority, Session>()
+    private val authorityLocks = ConcurrentHashMap<Authority, Any>()
+    private val resetEpochs = ConcurrentHashMap<Authority, AtomicLong>()
+    private val currentAttemptSession = ThreadLocal<Pair<Authority, Session>?>()
 
     fun resetConnection(authority: Authority) {
-        synchronized(sessions) {
-            sessions[authority]?.let {
-                it.closeSafe()
-                it.connection.closeSafe()
-                sessions -= authority
-            }
+        resetEpochs.getOrPut(authority) { AtomicLong() }.incrementAndGet()
+        val session = sessions.remove(authority) ?: return
+        forceCloseSessionAsync(session)
+    }
+
+    private fun invalidateSession(authority: Authority, session: Session) {
+        if (sessions.remove(authority, session)) {
+            forceCloseSessionAsync(session)
+        }
+    }
+
+    private fun forceCloseSessionAsync(session: Session) {
+        @Suppress("OPT_IN_USAGE")
+        GlobalScope.launch(Dispatchers.IO) {
+            forceCloseSession(session)
+        }
+    }
+
+    private fun forceCloseSession(session: Session) {
+        try {
+            session.connection.close(true)
+        } catch (_: Exception) {
+            session.connection.closeSafe()
         }
     }
 
@@ -73,51 +118,96 @@ object Client {
         Collections.synchronizedMap(WeakHashMap<Path, FileInformation>())
 
     private fun <T> runWithRetry(authority: Authority, block: () -> T): T {
+        val previousSession = currentAttemptSession.get()
         try {
-            return block()
-        } catch (e: ClientException) {
-            if (e.isRecoverableError) {
-                synchronized(sessions) {
-                    sessions[authority]?.let {
-                        it.closeSafe()
-                        it.connection.closeSafe()
-                        sessions -= authority
+            var lastException: ClientException? = null
+            for (attempt in 0..MAX_RETRIES) {
+                currentAttemptSession.set(null)
+                try {
+                    return block()
+                } catch (e: ClientException) {
+                    lastException = e
+                    if (attempt >= MAX_RETRIES || Thread.currentThread().isInterrupted ||
+                        !e.isRecoverableError
+                    ) {
+                        throw e
+                    }
+                    val failedAttempt = currentAttemptSession.get()
+                    if (failedAttempt != null) {
+                        invalidateSession(failedAttempt.first, failedAttempt.second)
+                    } else {
+                        // Failure occurred before a session was obtained (e.g. connect/auth);
+                        // evict any stale cached session for this authority just in case.
+                        sessions.remove(authority)?.let { forceCloseSessionAsync(it) }
+                    }
+                    if (attempt > 0) {
+                        try {
+                            Thread.sleep(RETRY_DELAY_MILLIS)
+                        } catch (ie: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            throw e
+                        }
                     }
                 }
-                return block()
             }
-            throw e
+            throw lastException!!
+        } finally {
+            if (previousSession != null) {
+                currentAttemptSession.set(previousSession)
+            } else {
+                currentAttemptSession.remove()
+            }
         }
     }
 
     private val ClientException.isRecoverableError: Boolean
         get() {
-            val status = (cause as? SMBApiException)?.status
-            if (status == NtStatus.STATUS_USER_SESSION_DELETED ||
-                status == NtStatus.STATUS_NETWORK_SESSION_EXPIRED
-            ) {
-                return true
-            }
-            var currentCause: Throwable? = cause
-            while (currentCause != null) {
-                if (currentCause is IOException) {
-                    val message = currentCause.message
-                    if (message != null && (
-                        message == "Broken pipe" ||
-                        message.contains("Connection reset") ||
-                        message.contains("Software caused connection abort") ||
-                        message.contains("Read timed out") ||
-                        message.contains("Write timed out")
-                    )) {
-                        return true
+            var current: Throwable? = this
+            var hasRecoverableSignal = false
+            while (current != null) {
+                if (current is SocketTimeoutException) {
+                    hasRecoverableSignal = true
+                } else if (current is InterruptedException || current is InterruptedIOException) {
+                    return false
+                }
+                if (current is SMBApiException) {
+                    when (current.status) {
+                        NtStatus.STATUS_USER_SESSION_DELETED,
+                        NtStatus.STATUS_NETWORK_SESSION_EXPIRED,
+                        NtStatus.STATUS_CONNECTION_DISCONNECTED,
+                        NtStatus.STATUS_CONNECTION_RESET,
+                        NtStatus.STATUS_NETWORK_NAME_DELETED -> hasRecoverableSignal = true
+                        else -> {}
                     }
                 }
-                if (currentCause is java.util.concurrent.TimeoutException) {
-                    return true
+                if (current is TransportException ||
+                    current is EOFException ||
+                    current is SocketException ||
+                    current is TimeoutException
+                ) {
+                    hasRecoverableSignal = true
+                } else if (current is SMBRuntimeException || current is IOException) {
+                    val message = current.message
+                    if (message != null && (
+                        message.contains("Broken pipe", ignoreCase = true) ||
+                        message.contains("Connection reset", ignoreCase = true) ||
+                        message.contains("Connection abort", ignoreCase = true) ||
+                        message.contains("Socket closed", ignoreCase = true) ||
+                        message.contains("Stream closed", ignoreCase = true) ||
+                        message.contains("Read timed out", ignoreCase = true) ||
+                        message.contains("Write timed out", ignoreCase = true) ||
+                        message.contains("Connection timed out", ignoreCase = true) ||
+                        message.contains("Connection is closed", ignoreCase = true) ||
+                        message.contains("Session is closed", ignoreCase = true) ||
+                        message.contains("transport is disconnected", ignoreCase = true) ||
+                        message.contains("EOF", ignoreCase = true)
+                    )) {
+                        hasRecoverableSignal = true
+                    }
                 }
-                currentCause = currentCause.cause
+                current = current.cause
             }
-            return false
+            return hasRecoverableSignal
         }
 
     @Throws(ClientException::class)
@@ -141,7 +231,7 @@ object Client {
         } catch (e: SMBRuntimeException) {
             throw ClientException(e)
         }
-        FileByteChannel(file, isAppend)
+        FileByteChannel(file, isAppend) { invalidateSession(path.authority, session) }
     }
 
     @Throws(ClientException::class)
@@ -189,7 +279,18 @@ object Client {
                 } catch (e: SMBRuntimeException) {
                     throw ClientException(e)
                 }
-                val directoryIterator = directory.iterator(FileIdFullDirectoryInformation::class.java)
+                val rawIterator = try {
+                    directory.iterator(FileIdFullDirectoryInformation::class.java).also {
+                        it.hasNext()
+                    }
+                } catch (e: SMBRuntimeException) {
+                    directory.closeSafe()
+                    throw ClientException(e)
+                } catch (e: IOException) {
+                    directory.closeSafe()
+                    throw ClientException(e)
+                }
+                val directoryIterator = rawIterator
                     .asSequence()
                     .filter { fileInformation ->
                         !fileInformation.fileName.let { it == "." || it == ".." }
@@ -200,8 +301,33 @@ object Client {
                         }
                     }
                     .iterator()
-                object : CloseableIterator<Path>, Iterator<Path> by directoryIterator,
-                    Closeable by directory {}
+                object : CloseableIterator<Path>, Closeable by directory {
+                    override fun hasNext(): Boolean =
+                        try {
+                            directoryIterator.hasNext()
+                        } catch (e: SMBRuntimeException) {
+                            throw DirectoryIteratorException(
+                                ClientException(e).toFileSystemException(path.toString())
+                            )
+                        } catch (e: IOException) {
+                            throw DirectoryIteratorException(
+                                ClientException(e).toFileSystemException(path.toString())
+                            )
+                        }
+
+                    override fun next(): Path =
+                        try {
+                            directoryIterator.next()
+                        } catch (e: SMBRuntimeException) {
+                            throw DirectoryIteratorException(
+                                ClientException(e).toFileSystemException(path.toString())
+                            )
+                        } catch (e: IOException) {
+                            throw DirectoryIteratorException(
+                                ClientException(e).toFileSystemException(path.toString())
+                            )
+                        }
+                }
             }
         }
 
@@ -650,19 +776,21 @@ object Client {
 
     // @see https://docs.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/05869c32-39f0-4726-afc9-671b76ae5ca7
     @Throws(ClientException::class)
-    fun openDirectoryForChangeNotification(path: Path): Directory {
-        val sharePath = path.sharePath ?: throw ClientException("$path does not have a share path")
-        val session = getSession(path.authority)
-        val share = getDiskShare(session, sharePath.name)
-        return try {
-            share.openDirectory(
-                sharePath.path, enumSetOf(AccessMask.FILE_LIST_DIRECTORY), null,
-                SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null
-            )
-        } catch (e: SMBRuntimeException) {
-            throw ClientException(e)
+    fun openDirectoryForChangeNotification(path: Path): Directory =
+        runWithRetry(path.authority) {
+            val sharePath =
+                path.sharePath ?: throw ClientException("$path does not have a share path")
+            val session = getSession(path.authority)
+            val share = getDiskShare(session, sharePath.name)
+            try {
+                share.openDirectory(
+                    sharePath.path, enumSetOf(AccessMask.FILE_LIST_DIRECTORY), null,
+                    SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_OPEN, null
+                )
+            } catch (e: SMBRuntimeException) {
+                throw ClientException(e)
+            }
         }
-    }
 
     @Throws(ClientException::class)
     fun requestDirectoryChangeNotification(
@@ -678,18 +806,18 @@ object Client {
 
     @Throws(ClientException::class)
     private fun getSession(authority: Authority): Session {
-        synchronized(sessions) {
-            var session = sessions[authority]
-            if (session != null) {
-                val connection = session.connection
-                if (connection.isConnected) {
-                    return session
+        val lock = authorityLocks.getOrPut(authority) { Any() }
+        synchronized(lock) {
+            sessions[authority]?.let { existing ->
+                if (existing.connection.isConnected) {
+                    currentAttemptSession.set(authority to existing)
+                    return existing
                 } else {
-                    session.closeSafe()
-                    connection.closeSafe()
-                    sessions -= authority
+                    sessions.remove(authority, existing)
+                    forceCloseSessionAsync(existing)
                 }
             }
+            val epochBefore = resetEpochs.getOrPut(authority) { AtomicLong() }.get()
             val password = authenticator.getPassword(authority)
                 ?: throw ClientException("No password found for $authority")
             val hostAddress = resolveHostName(authority.host)
@@ -700,20 +828,65 @@ object Client {
             }
             val authenticationContext =
                 AuthenticationContext(authority.username, password.toCharArray(), authority.domain)
-            session = try {
+            val session = try {
                 connection.authenticate(authenticationContext)
             } catch (e: SMBRuntimeException) {
                 // We need to close the connection here, otherwise future authentications reusing it
                 // will receive an exception about no available credits.
-                connection.closeSafe()
+                try {
+                    connection.close(true)
+                } catch (_: Exception) {
+                    connection.closeSafe()
+                }
                 throw ClientException(e)
             // TODO: kotlinc: Type mismatch: inferred type is Session? but TypeVariable(V) was
             //  expected
             //}
             }!!
+            val epochAfter = resetEpochs.getOrPut(authority) { AtomicLong() }.get()
+            if (epochAfter != epochBefore) {
+                forceCloseSessionAsync(session)
+                throw ClientException(IOException("Connection was reset"))
+            }
             sessions[authority] = session
+            currentAttemptSession.set(authority to session)
             return session
         }
+    }
+
+    private class KeepAliveSocketFactory(
+        connectTimeoutMillis: Int
+    ) : ProxySocketFactory(connectTimeoutMillis) {
+        private fun Socket.configure(): Socket = apply {
+            try {
+                keepAlive = true
+                tcpNoDelay = true
+            } catch (_: SocketException) {
+                // Ignored if socket is not yet connected or already closed.
+            }
+        }
+
+        override fun createSocket(): Socket = super.createSocket().configure()
+
+        override fun createSocket(host: String?, port: Int): Socket =
+            super.createSocket(host, port).configure()
+
+        override fun createSocket(
+            host: String?,
+            port: Int,
+            localHost: InetAddress?,
+            localPort: Int
+        ): Socket = super.createSocket(host, port, localHost, localPort).configure()
+
+        override fun createSocket(host: InetAddress?, port: Int): Socket =
+            super.createSocket(host, port).configure()
+
+        override fun createSocket(
+            address: InetAddress?,
+            port: Int,
+            localAddress: InetAddress?,
+            localPort: Int
+        ): Socket = super.createSocket(address, port, localAddress, localPort).configure()
     }
 
     @Throws(ClientException::class)
